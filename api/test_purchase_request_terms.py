@@ -329,7 +329,7 @@ class RequestFingerprintMigrationTests(TransactionTestCase):
         connection = connections['default']
         self.assertEqual(connection.settings_dict['NAME'], 'eazyshop_test')
         old_target = [('api', '0027_processed_refund_evidence')]
-        new_target = [('api', '0028_purchase_request_fingerprint')]
+        new_target = [('api', '0029_inventory_authority')]
         MigrationExecutor(connection).migrate(old_target)
         try:
             old = MigrationExecutor(connection).loader.project_state(old_target).apps

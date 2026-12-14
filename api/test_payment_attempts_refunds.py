@@ -392,6 +392,6 @@ class RefundMigrationTests(TransactionTestCase):
             self.assertEqual(old.get_model('api', 'ProviderPaymentClaim').objects.get().amount, 5000)
             self.assertEqual(old.get_model('api', 'GiftCard').objects.get().current_balance, 50)
         finally:
-            MigrationExecutor(connection).migrate([('api', '0028_purchase_request_fingerprint')])
+            MigrationExecutor(connection).migrate([('api', '0029_inventory_authority')])
         self.assertFalse(ProviderRefund.objects.exists())
         self.assertEqual(PurchaseIntent.objects.get().provider_order_id, 'order_existing')

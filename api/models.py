@@ -74,6 +74,21 @@ class Category(models.Model):
     def __str__(self):
         return self.name
 
+class CatalogBarcode(models.Model):
+    barcode = models.CharField(max_length=64, primary_key=True)
+    content_type = models.CharField(max_length=32, choices=[('product', 'Product'), ('product_unit', 'Product Unit')])
+    object_id = models.PositiveBigIntegerField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=['content_type', 'object_id']),
+        ]
+
+    def __str__(self):
+        return f"{self.barcode} ({self.content_type}:{self.object_id})"
+
+
 class Product(models.Model):
     APPROVAL_CHOICES = (
         ('pending', 'Pending Approval'),
@@ -95,7 +110,8 @@ class Product(models.Model):
     vendor = models.ForeignKey(User, on_delete=models.CASCADE, related_name='listed_products', null=True)
     approval_status = models.CharField(max_length=20, choices=APPROVAL_CHOICES, default='pending')
     is_active = models.BooleanField(default=True)
-    created_at = models.DateTimeField(auto_now_add=True)
+    sku = models.CharField(max_length=64, unique=True, null=True, blank=True)
+    barcode = models.CharField(max_length=64, unique=True, null=True, blank=True)
 
     class Meta:
         ordering = ['-created_at']
@@ -116,8 +132,100 @@ class Product(models.Model):
             )
         ]
 
+    def clean(self):
+        super().clean()
+        if self.sku == "":
+            self.sku = None
+        if self.barcode == "":
+            self.barcode = None
+        if self.barcode:
+            existing = CatalogBarcode.objects.filter(barcode=self.barcode).first()
+            if existing and not (existing.content_type == 'product' and existing.object_id == self.pk):
+                raise ValidationError({'barcode': f"Barcode '{self.barcode}' is already in use by a {existing.content_type}."})
+
+    def save(self, *args, **kwargs):
+        if self.sku == "":
+            self.sku = None
+        if self.barcode == "":
+            self.barcode = None
+        if self.barcode:
+            existing = CatalogBarcode.objects.filter(barcode=self.barcode).first()
+            if existing and not (existing.content_type == 'product' and existing.object_id == self.pk):
+                raise ValidationError(f"Barcode '{self.barcode}' is already in use by a {existing.content_type}.")
+        super().save(*args, **kwargs)
+        if self.barcode:
+            CatalogBarcode.objects.update_or_create(
+                barcode=self.barcode,
+                defaults={'content_type': 'product', 'object_id': self.pk}
+            )
+            CatalogBarcode.objects.filter(content_type='product', object_id=self.pk).exclude(barcode=self.barcode).delete()
+        else:
+            if self.pk:
+                CatalogBarcode.objects.filter(content_type='product', object_id=self.pk).delete()
+
+    def delete(self, *args, **kwargs):
+        if self.pk:
+            CatalogBarcode.objects.filter(content_type='product', object_id=self.pk).delete()
+        return super().delete(*args, **kwargs)
+
     def __str__(self):
         return self.name
+
+
+class ProductUnit(models.Model):
+    product = models.ForeignKey(Product, on_delete=models.CASCADE, related_name='units')
+    name = models.CharField(max_length=64)
+    multiplier = models.PositiveIntegerField(validators=[MinValueValidator(1)])
+    sku = models.CharField(max_length=64, unique=True, null=True, blank=True)
+    barcode = models.CharField(max_length=64, unique=True, null=True, blank=True)
+    price = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['product', 'multiplier'], name='unique_product_unit_multiplier'),
+            models.CheckConstraint(check=models.Q(multiplier__gte=1), name='product_unit_multiplier_gte_1'),
+        ]
+
+    def clean(self):
+        super().clean()
+        if self.sku == "":
+            self.sku = None
+        if self.barcode == "":
+            self.barcode = None
+        if self.barcode:
+            existing = CatalogBarcode.objects.filter(barcode=self.barcode).first()
+            if existing and not (existing.content_type == 'product_unit' and existing.object_id == self.pk):
+                raise ValidationError({'barcode': f"Barcode '{self.barcode}' is already in use by a {existing.content_type}."})
+
+    def save(self, *args, **kwargs):
+        if self.sku == "":
+            self.sku = None
+        if self.barcode == "":
+            self.barcode = None
+        if self.barcode:
+            existing = CatalogBarcode.objects.filter(barcode=self.barcode).first()
+            if existing and not (existing.content_type == 'product_unit' and existing.object_id == self.pk):
+                raise ValidationError(f"Barcode '{self.barcode}' is already in use by a {existing.content_type}.")
+        super().save(*args, **kwargs)
+        if self.barcode:
+            CatalogBarcode.objects.update_or_create(
+                barcode=self.barcode,
+                defaults={'content_type': 'product_unit', 'object_id': self.pk}
+            )
+            CatalogBarcode.objects.filter(content_type='product_unit', object_id=self.pk).exclude(barcode=self.barcode).delete()
+        else:
+            if self.pk:
+                CatalogBarcode.objects.filter(content_type='product_unit', object_id=self.pk).delete()
+
+    def delete(self, *args, **kwargs):
+        if self.pk:
+            CatalogBarcode.objects.filter(content_type='product_unit', object_id=self.pk).delete()
+        return super().delete(*args, **kwargs)
+
+    def __str__(self):
+        return f"{self.name} ({self.multiplier}x) - {self.product.name}"
 
 
 # ==========================================
@@ -311,6 +419,139 @@ class OrderItem(models.Model):
 
     def __str__(self):
         return f"{self.quantity} x {self.product.name if self.product else 'Deleted Product'} (Order #{self.order.id})"
+
+
+# ==========================================
+# B2B INVENTORY AUTHORITY (B2B-INV-01)
+# ==========================================
+class Warehouse(models.Model):
+    code = models.CharField(max_length=32, unique=True)
+    name = models.CharField(max_length=128)
+    address = models.TextField(blank=True, default='')
+    is_active = models.BooleanField(default=True)
+    is_default = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['code']
+
+    def __str__(self):
+        return f"{self.name} ({self.code})"
+
+
+class WarehouseStock(models.Model):
+    warehouse = models.ForeignKey(Warehouse, on_delete=models.PROTECT, related_name='stocks')
+    product = models.ForeignKey(Product, on_delete=models.PROTECT, related_name='warehouse_stocks')
+    on_hand = models.IntegerField(default=0, validators=[MinValueValidator(0)])
+    reserved = models.IntegerField(default=0, validators=[MinValueValidator(0)])
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['warehouse', 'product'], name='unique_warehouse_product_stock'),
+            models.CheckConstraint(check=models.Q(on_hand__gte=0), name='stock_on_hand_gte_0'),
+            models.CheckConstraint(check=models.Q(reserved__gte=0), name='stock_reserved_gte_0'),
+            models.CheckConstraint(check=models.Q(on_hand__gte=models.F('reserved')), name='stock_on_hand_gte_reserved'),
+        ]
+        indexes = [
+            models.Index(fields=['warehouse', 'product']),
+        ]
+
+    @property
+    def available_stock(self):
+        return self.on_hand - self.reserved
+
+    def __str__(self):
+        return f"{self.product.name} @ {self.warehouse.code}: on_hand={self.on_hand}, reserved={self.reserved}"
+
+
+class InventoryOperation(models.Model):
+    OPERATION_CHOICES = (
+        ('RESERVE', 'Reserve'),
+        ('RELEASE', 'Release'),
+        ('DISPATCH', 'Dispatch'),
+        ('ADJUST', 'Adjust'),
+    )
+    STATUS_CHOICES = (
+        ('pending', 'Pending'),
+        ('completed', 'Completed'),
+        ('failed', 'Failed'),
+    )
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    operation_type = models.CharField(max_length=32, choices=OPERATION_CHOICES)
+    idempotency_key = models.CharField(max_length=128, unique=True, null=True, blank=True)
+    request_fingerprint = models.CharField(max_length=64, null=True, blank=True)
+    status = models.CharField(max_length=20, default='completed', choices=STATUS_CHOICES)
+    reference = models.CharField(max_length=128, blank=True, default='')
+    metadata = models.JSONField(default=dict, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f"{self.operation_type} ({self.status}) - {self.reference or self.id}"
+
+
+class InventoryReservation(models.Model):
+    STATUS_CHOICES = (
+        ('reserved', 'Reserved'),
+        ('released', 'Released'),
+        ('consumed', 'Consumed'),
+    )
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    order = models.ForeignKey(Order, on_delete=models.PROTECT, related_name='inventory_reservations')
+    order_item = models.OneToOneField(OrderItem, on_delete=models.PROTECT, related_name='inventory_reservation')
+    warehouse = models.ForeignKey(Warehouse, on_delete=models.PROTECT, related_name='reservations')
+    product = models.ForeignKey(Product, on_delete=models.PROTECT, related_name='reservations')
+    quantity = models.PositiveIntegerField(validators=[MinValueValidator(1)])
+    status = models.CharField(max_length=20, default='reserved', choices=STATUS_CHOICES)
+    line_identity = models.CharField(max_length=128, unique=True)
+    operation = models.ForeignKey(InventoryOperation, on_delete=models.PROTECT, null=True, blank=True, related_name='reservations')
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(check=models.Q(quantity__gt=0), name='reservation_qty_gt_0'),
+        ]
+        indexes = [
+            models.Index(fields=['order', 'status']),
+            models.Index(fields=['product', 'status']),
+        ]
+
+    def __str__(self):
+        return f"Res {self.line_identity}: {self.quantity}x {self.product.name} ({self.status})"
+
+
+class InventoryMovement(models.Model):
+    MOVEMENT_CHOICES = (
+        ('INBOUND', 'Inbound'),
+        ('DISPATCH', 'Dispatch'),
+        ('ADJUSTMENT', 'Adjustment'),
+        ('TRANSFER', 'Transfer'),
+    )
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    warehouse = models.ForeignKey(Warehouse, on_delete=models.PROTECT, related_name='movements')
+    product = models.ForeignKey(Product, on_delete=models.PROTECT, related_name='movements')
+    movement_type = models.CharField(max_length=32, choices=MOVEMENT_CHOICES)
+    quantity = models.IntegerField()
+    balance_after = models.IntegerField()
+    order = models.ForeignKey(Order, on_delete=models.PROTECT, null=True, blank=True, related_name='inventory_movements')
+    order_item = models.ForeignKey(OrderItem, on_delete=models.PROTECT, null=True, blank=True, related_name='inventory_movements')
+    operation = models.ForeignKey(InventoryOperation, on_delete=models.PROTECT, null=True, blank=True, related_name='movements')
+    metadata = models.JSONField(default=dict, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at']
+        indexes = [
+            models.Index(fields=['product', 'created_at']),
+            models.Index(fields=['warehouse', 'created_at']),
+        ]
+
+    def __str__(self):
+        return f"Mvt {self.movement_type}: {self.quantity:+d} {self.product.name} @ {self.warehouse.code} (bal={self.balance_after})"
 
 
 # ==========================================
@@ -532,6 +773,17 @@ def invalidate_order_invoice_cache_signal(sender, instance, **kwargs):
     """
     for s in ['pending_payment', 'processing', 'shipped', 'delivered', 'cancelled', 'refunded', 'failed', 'paid']:
         cache.delete(f"invoice_pdf_{instance.id}_{s}")
+
+
+@receiver(post_delete, sender=Product)
+def cleanup_product_barcode_signal(sender, instance, **kwargs):
+    CatalogBarcode.objects.filter(content_type='product', object_id=instance.pk).delete()
+
+
+@receiver(post_delete, sender=ProductUnit)
+def cleanup_product_unit_barcode_signal(sender, instance, **kwargs):
+    CatalogBarcode.objects.filter(content_type='product_unit', object_id=instance.pk).delete()
+
 
 class PurchaseIntent(models.Model):
     """Server-created commercial terms. Legacy records deliberately have no intent."""

@@ -10,6 +10,7 @@ from .models import (GiftCard, GiftCardTransaction, Order, Payment, Product,
                      ProviderPaymentClaim, ProviderRefund, PurchaseIntent, User,
                      record_wallet_transaction)
 from .settlement import validate_wallet
+from .inventory_service import InventoryService
 
 
 def validate_refund_entity(refund):
@@ -119,15 +120,10 @@ def reverse_unfulfilled_order(order):
     order.status = 'cancelled'
     order.save(update_fields=['status'])
     items = list(order.order_items.exclude(status='cancelled'))
-    products = {p.pk: p for p in Product.objects.select_for_update().filter(
-        pk__in=sorted({item.product_id for item in items if item.product_id})).order_by('pk')}
+    InventoryService.release_order_inventory(order, items=items, reason='refund_reversal')
     for item in items:
         item.status = 'cancelled'
         item.save(update_fields=['status'])
-        if item.product_id in products:
-            product = products[item.product_id]
-            product.stock += item.quantity
-            product.save(update_fields=['stock'])
     for wallet in order.payment.select_for_update().filter(payment_method='wallet', status='completed'):
         record_wallet_transaction(user=user, amount=wallet.amount, transaction_type='REFUND_ORDER',
             reference_id=f'ORDER-{order.pk}', description=f'Wallet return after full gateway refund for Order #{order.pk}')

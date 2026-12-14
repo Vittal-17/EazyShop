@@ -2,6 +2,7 @@ from django.core.exceptions import ValidationError
 from django.db import transaction
 
 from .models import Order
+from .inventory_service import InventoryService
 
 
 @transaction.atomic
@@ -35,5 +36,9 @@ def fulfill_order(order_id, status, *, item_id=None, vendor_id=None):
             item.status = status
             item.save(update_fields=['status'])
             changed.append(item)
+
+    if status == 'shipped' and changed:
+        InventoryService.dispatch_order_inventory(order, items=changed)
+
     order.refresh_from_db()
     return order, changed

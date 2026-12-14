@@ -172,3 +172,36 @@ admin.site.register(ProviderEvent, CommerceRecordAdmin)
 
 from .models import ProviderRefund
 admin.site.register(ProviderRefund, CommerceRecordAdmin)
+
+from .models import (
+    Warehouse, WarehouseStock, ProductUnit, CatalogBarcode,
+    InventoryOperation, InventoryReservation, InventoryMovement,
+)
+
+@admin.register(Warehouse)
+class WarehouseAdmin(admin.ModelAdmin):
+    list_display = ('code', 'name', 'is_default', 'is_active', 'created_at')
+    list_filter = ('is_default', 'is_active')
+    search_fields = ('code', 'name')
+
+@admin.register(WarehouseStock)
+class WarehouseStockAdmin(admin.ModelAdmin):
+    list_display = ('warehouse', 'product', 'on_hand', 'reserved', 'updated_at')
+    list_filter = ('warehouse',)
+    search_fields = ('product__name', 'warehouse__code')
+
+@admin.register(ProductUnit)
+class ProductUnitAdmin(admin.ModelAdmin):
+    list_display = ('product', 'name', 'multiplier', 'sku', 'barcode', 'is_active')
+    list_filter = ('is_active',)
+    search_fields = ('name', 'sku', 'barcode', 'product__name')
+
+@admin.register(CatalogBarcode)
+class CatalogBarcodeAdmin(CommerceRecordAdmin):
+    list_display = ('barcode', 'content_type', 'object_id', 'created_at')
+    search_fields = ('barcode',)
+
+admin.site.register(InventoryOperation, CommerceRecordAdmin)
+admin.site.register(InventoryReservation, CommerceRecordAdmin)
+admin.site.register(InventoryMovement, CommerceRecordAdmin)
+

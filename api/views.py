@@ -68,6 +68,7 @@ from .fulfillment import fulfill_order
 from .refunds import fetch_refund_payment, record_processed_refund
 from .settlement import (record_gateway_capture, create_provider_order, checkout_response,
     settle_gift_capture, gift_response, validate_wallet)
+from .inventory_service import InventoryService
 from .models import (
     Address,
     AdminLog,
@@ -526,12 +527,17 @@ class ProductViewSet(viewsets.ModelViewSet):
         user = self.request.user
         auto_status = 'approved' if getattr(user, 'role', '') == 'admin' else 'pending'
         instance = serializer.save(vendor=user, approval_status=auto_status)
+        if instance.stock > 0:
+            InventoryService.initialize_product_stock(instance, instance.stock)
         log_admin_action(self.request.user, f"Created Product: '{instance.name}' at ₹{instance.price} (Status: {auto_status})")
 
     def perform_update(self, serializer):
         instance = self.get_object()
         old_price, old_stock, old_name = instance.price, instance.stock, instance.name
         new_instance = serializer.save()
+
+        if old_stock != new_instance.stock:
+            InventoryService.set_product_stock(new_instance, new_instance.stock, reason='admin_update')
 
         changes = []
         if old_price != new_instance.price: changes.append(f"Price: ₹{old_price} -> ₹{new_instance.price}")
@@ -700,27 +706,15 @@ class OrderViewSet(
 
             # Match checkout's user-before-products lock order.
             User.objects.select_for_update().get(pk=order.user_id)
-            # Deterministic product locking in ascending ID order to eliminate deadlocks
-            order_items = list(order.order_items.select_related('product').all())
-            items_to_restock = [it for it in order_items if it.product and it.status != 'cancelled']
-            sorted_product_ids = sorted({it.product.id for it in items_to_restock})
 
-            if sorted_product_ids:
-                products_locked = {
-                    p.id: p for p in Product.objects.select_for_update().filter(id__in=sorted_product_ids).order_by('id')
-                }
-                for it in items_to_restock:
-                    it.status = 'cancelled'
-                    it.save()
-                    p = products_locked.get(it.product.id)
-                    if p:
-                        p.stock += it.quantity
-                        p.save()
+            items_to_cancel = list(order.order_items.exclude(status='cancelled'))
 
-            for it in order_items:
-                if it.status != 'cancelled':
-                    it.status = 'cancelled'
-                    it.save()
+            # Release reserved inventory via authoritative service
+            InventoryService.release_order_inventory(order, items=items_to_cancel, reason='cancellation')
+
+            for it in items_to_cancel:
+                it.status = 'cancelled'
+                it.save()
 
             # Restore wallet reservation if any was deducted at order creation
             wallet_payments = Payment.objects.select_for_update().filter(
@@ -895,11 +889,6 @@ class OrderViewSet(
                 release_idempotency_lock(request.user.id, "create_razorpay_order", idem_key)
                 return Response({"error": "Order total must be positive."}, status=status.HTTP_400_BAD_REQUEST)
 
-            # --- ATOMIC STOCK RESERVATION ---
-            for product, qty, price in verified_items:
-                product.stock -= qty
-                product.save(update_fields=['stock'])
-
             # --- CREATE ORDER WITH SERVER-COMPUTED TOTAL (client price discarded) ---
             order = Order.objects.create(
                 user=user,
@@ -917,6 +906,13 @@ class OrderViewSet(
                     price=price,  # authoritative
                     status='pending'
                 )
+
+            # --- ATOMIC STOCK RESERVATION VIA INVENTORY SERVICE ---
+            InventoryService.reserve_order_inventory(
+                order,
+                idempotency_key=idem_key,
+                terms=terms
+            )
 
             # --- WALLET LOGIC (server-computed, no client price input) ---
             remaining_amount = server_total_price

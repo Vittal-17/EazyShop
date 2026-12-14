@@ -20,6 +20,7 @@ class IsolatedPostgresRunner(DiscoverRunner):
     def setup_databases(self, **kwargs):
         old_config = super().setup_databases(**kwargs)
         # The advisory lock and identity checks already protect this dedicated DB.
+        call_command('migrate', verbosity=0, interactive=False, database='default')
         # Remove leftovers from an interrupted previous run before fixtures load.
         call_command('flush', verbosity=0, interactive=False, database='default')
         return old_config

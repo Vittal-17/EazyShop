@@ -514,7 +514,7 @@ class PurchaseIntentMigrationTests(TransactionTestCase):
         connection = connections['default']
         self.assertEqual(connection.settings_dict['NAME'], 'eazyshop_test')
         old_target = [('api', '0024_protect_order_history')]
-        new_target = [('api', '0028_purchase_request_fingerprint')]
+        new_target = [('api', '0029_inventory_authority')]
         executor = MigrationExecutor(connection)
         executor.migrate(old_target)
         try:

@@ -22,6 +22,13 @@ from .models import (
     User,
     Wishlist,
     WalletTransaction,
+    Warehouse,
+    WarehouseStock,
+    ProductUnit,
+    CatalogBarcode,
+    InventoryOperation,
+    InventoryReservation,
+    InventoryMovement,
 )
 
 
@@ -285,3 +292,49 @@ class WalletTransactionSerializer(serializers.ModelSerializer):
         model = WalletTransaction
         fields = ['id', 'amount', 'balance_after', 'transaction_type', 'reference_id', 'description', 'created_at']
         read_only_fields = fields
+
+
+class ProductUnitSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = ProductUnit
+        fields = ['id', 'product', 'name', 'multiplier', 'sku', 'barcode', 'price', 'is_active', 'created_at']
+        read_only_fields = ['id', 'created_at']
+
+
+class WarehouseSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Warehouse
+        fields = ['id', 'code', 'name', 'address', 'is_active', 'is_default', 'created_at']
+        read_only_fields = ['id', 'created_at']
+
+
+class WarehouseStockSerializer(serializers.ModelSerializer):
+    product_name = serializers.CharField(source='product.name', read_only=True)
+    warehouse_code = serializers.CharField(source='warehouse.code', read_only=True)
+    available_stock = serializers.IntegerField(read_only=True)
+
+    class Meta:
+        model = WarehouseStock
+        fields = ['id', 'warehouse', 'warehouse_code', 'product', 'product_name', 'on_hand', 'reserved', 'available_stock', 'updated_at']
+        read_only_fields = ['id', 'updated_at', 'available_stock']
+
+
+class InventoryReservationSerializer(serializers.ModelSerializer):
+    product_name = serializers.CharField(source='product.name', read_only=True)
+    warehouse_code = serializers.CharField(source='warehouse.code', read_only=True)
+
+    class Meta:
+        model = InventoryReservation
+        fields = ['id', 'order', 'order_item', 'warehouse', 'warehouse_code', 'product', 'product_name', 'quantity', 'status', 'line_identity', 'created_at', 'updated_at']
+        read_only_fields = fields
+
+
+class InventoryMovementSerializer(serializers.ModelSerializer):
+    product_name = serializers.CharField(source='product.name', read_only=True)
+    warehouse_code = serializers.CharField(source='warehouse.code', read_only=True)
+
+    class Meta:
+        model = InventoryMovement
+        fields = ['id', 'warehouse', 'warehouse_code', 'product', 'product_name', 'movement_type', 'quantity', 'balance_after', 'order', 'order_item', 'metadata', 'created_at']
+        read_only_fields = fields
+
